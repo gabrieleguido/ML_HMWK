@@ -12,12 +12,10 @@ def preprocess_dataset(filepath: Path) -> dict[str, np.ndarray]:
         X_test = data["X_test"]
         y_test = data["y_test"]
 
-    # Calcolo di media e deviazione standard solo sul training set (ddof=0)
     mu = np.mean(X_train, axis=0)
     s = np.std(X_train, axis=0, ddof=0)
     s = np.where(s == 0, 1.0, s)
 
-    # Trasformazione dei tre split
     X_train_norm = (X_train - mu) / s
     X_val_norm = (X_val - mu) / s
     X_test_norm = (X_test - mu) / s

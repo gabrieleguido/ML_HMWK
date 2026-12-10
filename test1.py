@@ -1,12 +1,15 @@
+import json
+from pathlib import Path
 import time
 import numpy as np
 from numpy.typing import NDArray
 
-from aux import BCE
+from aux import BCE, phi_xor, phi_circles
 from normalize_data import load_all_preprocessed, check_ffnn_implementation
 from logistic_reg import LogReg
 from ffnn import MyFFNN
 from svm import MySVM
+
 
 ArrayF64 = NDArray[np.float64]
 
@@ -129,11 +132,94 @@ def run_iterative_training(
     }
 
 
-def run_experiment_5_1() -> dict:
+def serialize_validation_results(all_experiments: dict) -> dict:
+    """Builds a compact JSON-serializable summary of validation results for Section 5.1."""
+    serialized = {"experiment_5_1": {}}
+
+    for ds_name, ds_data in all_experiments.items():
+        # 1. Logistic Regression
+        lr_candidates = {}
+        for l_val, res in ds_data["logreg"]["results"].items():
+            h = res["history"]
+            lr_candidates[str(l_val)] = {
+                "lambda": float(l_val),
+                "finished": res["finished"],
+                "error_msg": res["error_msg"],
+                "last_valid_step": h["step"][-1] if h["step"] else None,
+                "time_sec": round(res["time_sec"], 4),
+                "final_val_err": h["val_err"][-1] if h["val_err"] else None,
+                "final_val_bce": h["val_bce"][-1] if h["val_bce"] else None,
+                "final_train_err": h["train_err"][-1] if h["train_err"] else None,
+                "final_train_bce": h["train_bce"][-1] if h["train_bce"] else None,
+                "final_train_reg_obj": h["train_reg_obj"][-1] if h["train_reg_obj"] else None,
+            }
+
+        # 2. ReLU Neural Network
+        nn_candidates = {}
+        for (h_val, l_val), runs in ds_data["ffnn"]["results"].items():
+            cfg_key = f"h={h_val}_lambda={l_val}"
+            all_finished = all(r["finished"] for r in runs.values())
+            val_errs = [runs[s]["history"]["val_err"][-1] for s in runs if runs[s]["finished"]]
+
+            seeds_data = {}
+            for seed, res in runs.items():
+                hist = res["history"]
+                seeds_data[str(seed)] = {
+                    "seed": int(seed),
+                    "finished": res["finished"],
+                    "error_msg": res["error_msg"],
+                    "last_valid_step": hist["step"][-1] if hist["step"] else None,
+                    "time_sec": round(res["time_sec"], 4),
+                    "final_val_err": hist["val_err"][-1] if hist["val_err"] else None,
+                    "final_val_bce": hist["val_bce"][-1] if hist["val_bce"] else None,
+                    "final_train_err": hist["train_err"][-1] if hist["train_err"] else None,
+                    "final_train_bce": hist["train_bce"][-1] if hist["train_bce"] else None,
+                    "final_train_reg_obj": hist["train_reg_obj"][-1] if hist["train_reg_obj"] else None,
+                }
+
+            nn_candidates[cfg_key] = {
+                "h": int(h_val),
+                "lambda": float(l_val),
+                "eligible": all_finished,
+                "mean_final_val_err": float(np.mean(val_errs)) if all_finished else None,
+                "std_final_val_err_ddof1": float(np.std(val_errs, ddof=1)) if all_finished else None,
+                "seeds": seeds_data,
+            }
+
+        # 3. Linear SVM
+        svm_candidates = {}
+        for c_val, res in ds_data["svm"]["results"].items():
+            svm_candidates[str(c_val)] = {
+                "C": float(c_val),
+                "time_sec": round(res["time_sec"], 4),
+                "n_support_vectors": res["n_sv"],
+                "train_err": res["train_err"],
+                "val_err": res["val_err"],
+            }
+
+        best_nn = ds_data["ffnn"]["selected"]
+        serialized["experiment_5_1"][ds_name] = {
+            "logreg": {
+                "selected_lambda": ds_data["logreg"]["selected"],
+                "candidates": lr_candidates,
+            },
+            "ffnn": {
+                "selected_config": {"h": best_nn[0], "lambda": best_nn[1]} if best_nn else None,
+                "candidates": nn_candidates,
+            },
+            "svm": {
+                "selected_C": ds_data["svm"]["selected"],
+                "candidates": svm_candidates,
+            },
+        }
+
+    return serialized
+
+def run_experiment_5_1(output_json: Path | str = "results.json") -> dict:
     # Load & verify datasets via normalize_data.py (Section 4.1)
     datasets = load_all_preprocessed()
 
-    # Optional Section 4.2 check before running experiments
+    # Section 4.2 check before running experiments
     check_ffnn_implementation(
         datasets["linear"]["X_train"],
         datasets["linear"]["y_train"],
@@ -141,17 +227,6 @@ def run_experiment_5_1() -> dict:
         seed=0,
         step=0.05,
         debug=False,
-    )
-
-    print("\n" + "=" * 80)
-    print("5.1.1 PRE-TRAINING PREDICTION (AFFINE DECISION BOUNDARIES)")
-    print("=" * 80)
-    print(
-        "- linear: An affine decision rule (LogReg, Linear SVM) can represent the boundary well\n"
-        "  because the classes are separated by a hyperplane.\n"
-        "- xor & circles: An affine rule cannot represent the true decision boundary (XOR requires\n"
-        "  two intersecting half-spaces; circles is radially symmetric), resulting in ~50% error\n"
-        "  due to model-class bias rather than optimizer failure.\n"
     )
 
     logreg_lambdas = [0.0, 1e-3, 1e-2]
@@ -168,113 +243,48 @@ def run_experiment_5_1() -> dict:
         X_val, y_val = splits["X_val"], splits["y_val"]
         d = X_tr.shape[1]
 
-        print("=" * 80)
-        print(f"DATASET: {ds_name.upper()}")
-        print("=" * 80)
-
-        # ------------------------------------------------------------------
         # 1. LOGISTIC REGRESSION (lr = 0.1, 1000 updates)
-        # ------------------------------------------------------------------
-        print("\n--- [1] Logistic Regression Candidates (lr=0.1, updates=1000) ---")
         logreg_results = {}
         for l_val in logreg_lambdas:
             lr_model = LogReg(d=d, l=l_val, step=0.1, updates=10)
-            res = run_iterative_training(lr_model, eval_logreg_metrics, X_tr, y_tr, X_val, y_val)
-            logreg_results[l_val] = res
-
-            if res["finished"]:
-                h = res["history"]
-                print(
-                    f"  lambda={l_val:<7g} | FINISHED | time={res['time_sec']:.3f}s | "
-                    f"init_val_err={h['val_err'][0]:.4f} -> final_val_err={h['val_err'][-1]:.4f} | "
-                    f"final_tr_err={h['train_err'][-1]:.4f} | "
-                    f"final_tr_bce={h['train_bce'][-1]:.4f} | final_val_bce={h['val_bce'][-1]:.4f} | "
-                    f"final_reg_obj={h['train_reg_obj'][-1]:.4f}"
-                )
-            else:
-                last_step = res["history"]["step"][-1] if res["history"]["step"] else "None"
-                print(
-                    f"  lambda={l_val:<7g} | FAILED after step {last_step} ({res['error_msg']}) | "
-                    f"retained {len(res['history']['step'])} diagnostic points"
-                )
+            logreg_results[l_val] = run_iterative_training(
+                lr_model, eval_logreg_metrics, X_tr, y_tr, X_val, y_val
+            )
 
         eligible_lr = [l_val for l_val, r in logreg_results.items() if r["finished"]]
-        best_lr_l = None
-        if eligible_lr:
-            best_lr_l = min(
-                eligible_lr,
-                key=lambda l_val: (logreg_results[l_val]["history"]["val_err"][-1], -l_val),
-            )
-            print(
-                f"  => SELECTED LogReg: lambda={best_lr_l:g} "
-                f"(val_err={logreg_results[best_lr_l]['history']['val_err'][-1]:.4f})"
-            )
-        else:
-            print("  => SELECTED LogReg: NONE (no configuration finished)")
+        best_lr_l = (
+            min(eligible_lr, key=lambda l_val: (logreg_results[l_val]["history"]["val_err"][-1], -l_val))
+            if eligible_lr
+            else None
+        )
 
-        # ------------------------------------------------------------------
         # 2. RELU FEED-FORWARD NEURAL NETWORK (lr = 0.05, 1000 updates, seeds 0,1,2)
-        # ------------------------------------------------------------------
-        print("\n--- [2] ReLU Neural Network Candidates (lr=0.05, updates=1000, seeds=0,1,2) ---")
         ffnn_results = {}
         for h_val in ffnn_hs:
             for l_val in ffnn_lambdas:
                 cfg = (h_val, l_val)
                 ffnn_results[cfg] = {}
-                print(f"  Config (h={h_val}, lambda={l_val:g}):")
-
                 for seed in ffnn_seeds:
                     nn_model = MyFFNN(h=h_val, d=d, seed=seed, l=l_val, step=0.05, updates=10)
-                    res = run_iterative_training(nn_model, eval_ffnn_metrics, X_tr, y_tr, X_val, y_val)
-                    ffnn_results[cfg][seed] = res
-
-                    if res["finished"]:
-                        hist = res["history"]
-                        print(
-                            f"    seed={seed} | FINISHED | time={res['time_sec']:.3f}s | "
-                            f"final_val_err={hist['val_err'][-1]:.4f} | final_tr_err={hist['train_err'][-1]:.4f} | "
-                            f"final_tr_bce={hist['train_bce'][-1]:.4f} | final_val_bce={hist['val_bce'][-1]:.4f} | "
-                            f"final_reg_obj={hist['train_reg_obj'][-1]:.4f}"
-                        )
-                    else:
-                        last_step = res["history"]["step"][-1] if res["history"]["step"] else "None"
-                        print(
-                            f"    seed={seed} | FAILED after step {last_step} ({res['error_msg']}) | "
-                            f"retained {len(res['history']['step'])} diagnostic points"
-                        )
-
-                if all(ffnn_results[cfg][s]["finished"] for s in ffnn_seeds):
-                    val_errs = [ffnn_results[cfg][s]["history"]["val_err"][-1] for s in ffnn_seeds]
-                    print(
-                        f"    -> Mean final val_err = {np.mean(val_errs):.4f} "
-                        f"(std ddof=1 = {np.std(val_errs, ddof=1):.4f})"
+                    ffnn_results[cfg][seed] = run_iterative_training(
+                        nn_model, eval_ffnn_metrics, X_tr, y_tr, X_val, y_val
                     )
-                else:
-                    print("    -> INELIGIBLE (not all seeds finished)")
 
         eligible_nn = [cfg for cfg, runs in ffnn_results.items() if all(runs[s]["finished"] for s in ffnn_seeds)]
-        best_nn_cfg = None
-        if eligible_nn:
-            best_nn_cfg = min(
+        best_nn_cfg = (
+            min(
                 eligible_nn,
                 key=lambda cfg: (
                     float(np.mean([ffnn_results[cfg][s]["history"]["val_err"][-1] for s in ffnn_seeds])),
-                    cfg[0],    # tie-break: smaller h
-                    -cfg[1],   # tie-break: larger lambda
+                    cfg[0],
+                    -cfg[1],
                 ),
             )
-            best_errs = [ffnn_results[best_nn_cfg][s]["history"]["val_err"][-1] for s in ffnn_seeds]
-            print(
-                f"  => SELECTED MyFFNN: h={best_nn_cfg[0]}, lambda={best_nn_cfg[1]:g} "
-                f"(mean val_err={np.mean(best_errs):.4f}, std={np.std(best_errs, ddof=1):.4f})"
-            )
-        else:
-            print("  => SELECTED MyFFNN: NONE (no configuration finished all seeds)")
+            if eligible_nn
+            else None
+        )
 
-        # ------------------------------------------------------------------
         # 3. LINEAR SOFT-MARGIN SVM
-        # ------------------------------------------------------------------
-        print("\n--- [3] Linear SVM Candidates ---")
         svm_results = {}
         for c_val in svm_Cs:
             svm_model = MySVM(d=d, C=c_val)
@@ -282,22 +292,20 @@ def run_experiment_5_1() -> dict:
             svm_model.train(X_tr, y_tr)
             elapsed = time.perf_counter() - t0
 
-            tr_err = classification_error(svm_model.predict(X_tr), y_tr)
-            val_err = classification_error(svm_model.predict(X_val), y_val)
             svm_results[c_val] = {
                 "model": svm_model,
-                "train_err": tr_err,
-                "val_err": val_err,
+                "train_err": classification_error(svm_model.predict(X_tr), y_tr),
+                "val_err": classification_error(svm_model.predict(X_val), y_val),
                 "time_sec": elapsed,
                 "n_sv": svm_model.n_support_vectors,
             }
-            print(
-                f"  C={c_val:<5g} | time={elapsed:.4f}s | n_sv={svm_model.n_support_vectors:<4d} | "
-                f"train_err={tr_err:.4f} | val_err={val_err:.4f}"
-            )
 
         best_svm_c = min(svm_Cs, key=lambda c_val: (svm_results[c_val]["val_err"], c_val))
-        print(f"  => SELECTED MySVM: C={best_svm_c:g} (val_err={svm_results[best_svm_c]['val_err']:.4f})\n")
+
+        print(
+            f"[{ds_name.upper()}] Selected -> "
+            f"LogReg lambda={best_lr_l} | FFNN (h, lambda)={best_nn_cfg} | SVM C={best_svm_c}"
+        )
 
         all_experiments[ds_name] = {
             "logreg": {"results": logreg_results, "selected": best_lr_l},
@@ -305,8 +313,136 @@ def run_experiment_5_1() -> dict:
             "svm": {"results": svm_results, "selected": best_svm_c},
         }
 
+    out_path = Path(output_json)
+    with out_path.open("w", encoding="utf-8") as f:
+        json.dump(serialize_validation_results(all_experiments), f, indent=2)
+
+    print(f"Validation results saved to {out_path.resolve()}")
     return all_experiments
 
 
+
+def load_mapped_datasets(data_dir: Path | str = "data") -> dict[str, dict[str, np.ndarray]]:
+    """Loads raw xor/circles splits, applies phi_xor / phi_circles, and fits a new standardizer on train."""
+    base_dir = Path(data_dir)
+    feature_maps = {
+        "xor": phi_xor,
+        "circles": phi_circles,
+    }
+    mapped: dict[str, dict[str, np.ndarray]] = {}
+
+    for ds_name, phi_fn in feature_maps.items():
+        with np.load(base_dir / f"{ds_name}.npz", allow_pickle=False) as data:
+            X_tr_raw, y_tr = data["X_train"], data["y_train"]
+            X_val_raw, y_val = data["X_val"], data["y_val"]
+            X_te_raw, y_te = data["X_test"], data["y_test"]
+
+        X_tr_phi = phi_fn(X_tr_raw)
+        X_val_phi = phi_fn(X_val_raw)
+        X_te_phi = phi_fn(X_te_raw)
+
+        mu = np.mean(X_tr_phi, axis=0)
+        s = np.std(X_tr_phi, axis=0, ddof=0)
+        s = np.where(s == 0, 1.0, s)
+
+        mapped[ds_name] = {
+            "X_train": (X_tr_phi - mu) / s,
+            "y_train": y_tr,
+            "X_val": (X_val_phi - mu) / s,
+            "y_val": y_val,
+            "X_test": (X_te_phi - mu) / s,
+            "y_test": y_te,
+            "mu": mu,
+            "s": s,
+        }
+
+    return mapped
+
+
+def serialize_experiment_5_2(exp_5_2: dict) -> dict:
+    """Builds a compact JSON-serializable summary of validation results for Section 5.2."""
+    serialized = {}
+
+    for ds_name, ds_data in exp_5_2.items():
+        lr_candidates = {}
+        for l_val, res in ds_data["logreg"]["results"].items():
+            h = res["history"]
+            lr_candidates[str(l_val)] = {
+                "lambda": float(l_val),
+                "finished": res["finished"],
+                "error_msg": res["error_msg"],
+                "last_valid_step": h["step"][-1] if h["step"] else None,
+                "time_sec": round(res["time_sec"], 4),
+                "final_val_err": h["val_err"][-1] if h["val_err"] else None,
+                "final_val_bce": h["val_bce"][-1] if h["val_bce"] else None,
+                "final_train_err": h["train_err"][-1] if h["train_err"] else None,
+                "final_train_bce": h["train_bce"][-1] if h["train_bce"] else None,
+                "final_train_reg_obj": h["train_reg_obj"][-1] if h["train_reg_obj"] else None,
+            }
+
+        serialized[ds_name] = {
+            "logreg": {
+                "selected_lambda": ds_data["logreg"]["selected"],
+                "candidates": lr_candidates,
+            }
+        }
+
+    return serialized
+
+
+def run_experiment_5_2(output_json: Path | str = "results.json") -> dict:
+    """Runs Section 5.2: Logistic Regression on mapped 3D features for xor and circles."""
+    mapped_datasets = load_mapped_datasets()
+    logreg_lambdas = [0.0, 1e-3, 1e-2]
+    exp_5_2 = {}
+
+    for ds_name in ("xor", "circles"):
+        splits = mapped_datasets[ds_name]
+        X_tr, y_tr = splits["X_train"], splits["y_train"]
+        X_val, y_val = splits["X_val"], splits["y_val"]
+        d_phi = X_tr.shape[1]  # 3
+
+        logreg_results = {}
+        for l_val in logreg_lambdas:
+            lr_model = LogReg(d=d_phi, l=l_val, step=0.1, updates=10)
+            res = run_iterative_training(
+                lr_model, eval_logreg_metrics, X_tr, y_tr, X_val, y_val
+            )
+            logreg_results[l_val] = res
+            if not res["finished"]:
+                last_step = res["history"]["step"][-1] if res["history"]["step"] else None
+                print(
+                    f"[{ds_name.upper()} - 5.2] LogReg lambda={l_val} FAILED "
+                    f"(last_valid_step={last_step}): {res['error_msg']}"
+                )
+
+        eligible_lr = [l_val for l_val, r in logreg_results.items() if r["finished"]]
+        best_lr_l = (
+            min(eligible_lr, key=lambda l_val: (logreg_results[l_val]["history"]["val_err"][-1], -l_val))
+            if eligible_lr
+            else None
+        )
+
+        print(f"[{ds_name.upper()} - 5.2] Selected Mapped LogReg -> lambda={best_lr_l}")
+
+        exp_5_2[ds_name] = {
+            "logreg": {"results": logreg_results, "selected": best_lr_l},
+            "splits": splits,
+        }
+
+    out_path = Path(output_json)
+    existing_data = {}
+    if out_path.exists():
+        with out_path.open("r", encoding="utf-8") as f:
+            existing_data = json.load(f)
+
+    existing_data["experiment_5_2"] = serialize_experiment_5_2(exp_5_2)
+    with out_path.open("w", encoding="utf-8") as f:
+        json.dump(existing_data, f, indent=2)
+
+    print(f"Section 5.2 validation results saved to {out_path.resolve()}")
+    return exp_5_2
+
 if __name__ == "__main__":
-    run_experiment_5_1()
+    exp_5_1 = run_experiment_5_1()
+    exp_5_2 = run_experiment_5_2()

@@ -1,0 +1,73 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[english]{babel}
+
+\usepackage[top=2.0cm, bottom=2.0cm, left=2.0cm, right=2.0cm]{geometry}
+
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{bm}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{subcaption}
+\usepackage{float}
+
+\usepackage{microtype}
+\usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\DeclareMathOperator{\ReLU}{ReLU}
+
+\title{\textbf{From Linear Classifiers to Learned Representations} \\
+\large Machine Learning Homework Report}
+\author{Gabriele Guido}
+\date{December 15, 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Understanding whether a classifier fails due to poor optimization or due to the representational limits of its hypothesis class is central to machine learning. In this report, we investigate this distinction by systematically comparing three binary classifiers---$L_2$-regularized Logistic Regression, a one-hidden-layer ReLU Feed-Forward Neural Network (FFNN), and a linear soft-margin Support Vector Machine (SVM)---across three two-dimensional datasets with distinct geometric structures: linearly separable data (\texttt{linear}), noisy XOR (\texttt{xor}), and noisy concentric circles (\texttt{circles}). Using fixed full-batch gradient descent budgets and validation-based hyperparameter selection, we show that while all three models solve the linearly separable task effortlessly, linear classifiers in the raw input space fail at near-chance error on \texttt{xor} and \texttt{circles} regardless of regularization or solver choice. By contrast, both a sufficiently wide ReLU network ($h=16$) and Logistic Regression equipped with explicit polynomial feature maps ($\phi_{\text{xor}}$ and $\phi_{\text{circles}}$) recover nonlinear decision boundaries and match the underlying noise floor, illustrating how learned representations and domain-informed feature engineering overcome the limitations of affine decision rules.
+\end{abstract}
+
+\clearpage
+
+\section{Experiment Results}
+
+\begin{table}[H]
+\centering
+\caption{Selected model classification errors (\%), test BCE, and training time.}
+\label{tab:results_summary}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccccc}
+\toprule
+\textbf{Dataset} & \textbf{Model} & \textbf{Selected Hyperparams} & \textbf{Train Err (\%)} & \textbf{Val Err (\%)} & \textbf{Test Err (\%)} & \textbf{Test BCE} & \textbf{Time (s)} \\
+\midrule
+\multirow{3}{*}{\texttt{linear}} 
+ & \texttt{LogReg}      & $\lambda = 10^{-2}$          & $0.00$            & $0.00$            & $0.00$            & $0.1030$            & $0.54$ \\
+ & \texttt{Linear SVM}  & $C = 0.1$                    & $0.00$            & $0.00$            & $0.00$            & ---                 & $0.04$ \\
+ & \texttt{ReLU FFNN}   & $h = 2,\, \lambda = 10^{-3}$ & $0.00 \pm 0.00$   & $0.00 \pm 0.00$   & $0.00 \pm 0.00$   & $0.0219 \pm 0.0083$ & $0.77 \pm 0.05$ \\
+\midrule
+\multirow{4}{*}{\texttt{xor}} 
+ & \texttt{LogReg}        & $\lambda = 10^{-2}$           & $48.30$           & $47.70$           & $48.10$           & $0.6929$            & $0.51$ \\
+ & \texttt{Mapped LogReg} & $\lambda = 10^{-2}$           & $10.88$           & $10.65$           & $10.90$           & $0.3804$            & $0.60$ \\
+ & \texttt{Linear SVM}    & $C = 0.1$                     & $48.55$           & $48.15$           & $48.10$           & ---                 & $0.98$ \\
+ & \texttt{ReLU FFNN}     & $h = 16,\, \lambda = 10^{-3}$ & $10.88 \pm 0.02$  & $10.77 \pm 0.08$  & $10.83 \pm 0.06$  & $0.3574 \pm 0.0024$ & $2.04 \pm 0.01$ \\
+\midrule
+\multirow{4}{*}{\texttt{circles}} 
+ & \texttt{LogReg}        & $\lambda = 10^{-2}$           & $49.13$           & $49.60$           & $49.90$           & $0.6931$            & $0.47$ \\
+ & \texttt{Mapped LogReg} & $\lambda = 10^{-3}$           & $5.18$            & $5.10$            & $4.50$            & $0.2353$            & $0.52$ \\
+ & \texttt{Linear SVM}    & $C = 0.1$                     & $49.13$           & $49.60$           & $49.90$           & ---                 & $0.70$ \\
+ & \texttt{ReLU FFNN}     & $h = 16,\, \lambda = 10^{-3}$ & $5.13 \pm 0.01$   & $5.05 \pm 0.00$   & $4.50 \pm 0.00$   & $0.2433 \pm 0.0006$ & $1.72 \pm 0.00$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

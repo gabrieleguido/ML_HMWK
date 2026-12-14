@@ -38,36 +38,124 @@ Understanding whether a classifier fails due to poor optimization or due to the 
 
 \clearpage
 
+\section{Models and Implementation Verification}
+
+\subsection{Preprocessing and Hypothesis Classes}
+Each dataset (\texttt{linear}, \texttt{xor}, and \texttt{circles}) consists of $d=2$ raw features partitioned into training ($n_{\text{train}} = 4{,}000$), validation ($n_{\text{val}} = 2{,}000$), and test ($n_{\text{test}} = 2{,}000$) splits with binary labels $y_i \in \{0, 1\}$. To prevent data leakage, feature-wise standardization $\tilde{x}_{i,j} = (x_{i,j} - \mu_j)/s_j$ is fitted exclusively on the training split and applied identically to validation and test splits (with $s_j = 1$ fallback whenever a feature has zero variance).
+
+We compare three classifier families:
+\begin{enumerate}
+    \item \textbf{$L_2$-Regularized Logistic Regression (\texttt{LogReg}):} Models $p(y=1 \mid x) = \sigma(w^\top x + b)$ where $\sigma(z) = (1 + e^{-z})^{-1}$, minimizing the regularized objective
+    \begin{equation}
+        J_{\text{LR}}(w, b) = -\frac{1}{n}\sum_{i=1}^n \Big[ y_i \log p_i + (1 - y_i)\log(1 - p_i) \Big] + \lambda \|w\|_2^2
+    \end{equation}
+    over $1{,}000$ full-batch gradient descent updates with learning rate $\eta = 0.1$ and zero initialization ($w = 0, b = 0$). Note that the intercept $b$ is unregularized.
+    \item \textbf{One-Hidden-Layer ReLU FFNN (\texttt{ReLU FFNN}):} Computes $z_1 = X W_1^\top + b_1 \in \R^{n \times h}$, hidden activations $a_1 = \max(0, z_1)$, output logits $z_2 = a_1 W_2^\top + b_2 \in \R^{n \times 1}$, and probabilities $\hat{p} = \sigma(z_2)$, minimizing
+    \begin{equation}
+        J_{\text{NN}}(W_1, b_1, W_2, b_2) = -\frac{1}{n}\sum_{i=1}^n \Big[ y_i \log \hat{p}_i + (1 - y_i)\log(1 - \hat{p}_i) \Big] + \lambda \big(\|W_1\|_F^2 + \|W_2\|_F^2\big)
+    \end{equation}
+    over $1{,}000$ full-batch gradient descent updates with learning rate $\eta = 0.05$. Weights are initialized via scaled normal draws $W_1 \sim \mathcal{N}(0, 2/d)$ and $W_2 \sim \mathcal{N}(0, 1/h)$ using fixed seeds $\{0, 1, 2\}$, while biases $b_1, b_2$ start at zero and remain unregularized.
+    \item \textbf{Linear Soft-Margin SVM (\texttt{Linear SVM}):} Solves the primal soft-margin objective via \texttt{sklearn.svm.SVC(kernel="linear", C=C)} with hinge loss penalty $C \in \{0.1, 1.0, 10.0\}$.
+\end{enumerate}
+
+For the nonlinear tasks, we also evaluate \textbf{Mapped Logistic Regression} by applying explicit feature maps in raw coordinates before training-only standardization:
+\begin{equation}
+    \phi_{\text{xor}}(x_1, x_2) = (x_1, x_2, x_1 x_2), \qquad \phi_{\text{circles}}(x_1, x_2) = (x_1, x_2, x_1^2 + x_2^2).
+\end{equation}
+
+\subsection{Implementation Verification Checks}
+Before running hyperparameter sweeps, our modular NumPy implementation passed all sanity checks:
+\begin{itemize}
+    \item \textbf{Split shapes and standardization:} Verified $(4000, 2)$, $(2000, 2)$, and $(2000, 2)$ feature matrices across all datasets; standardized training features satisfy $\max_j |\mu_{\text{train}, j}| < 10^{-15}$ and $\max_j |\sigma_{\text{train}, j} - 1| < 10^{-15}$, whereas validation and test moments remain near $0$ and $1$ without exact equality, confirming zero leakage.
+    \item \textbf{Batch vs.\ single-sample consistency:} Vectorized forward passes for both \texttt{LogReg} and \texttt{ReLU FFNN} match row-by-row single-sample evaluations to machine precision ($\max |\hat{p}_{\text{batch}} - \hat{p}_{\text{single}}| < 10^{-15}$).
+    \item \textbf{Gradient shapes and finite-difference checks:} Analytical gradients match parameter shapes ($W_1 \in \R^{h \times d}, b_1 \in \R^h, W_2 \in \R^{1 \times h}, b_2 \in \R$) and agree with central finite differences to relative error $< 10^{-7}$.
+\end{itemize}
+
 \section{Experiment Results}
 
 \begin{table}[H]
 \centering
-\caption{Selected model classification errors (\%), test BCE, and training time.}
+\caption{Selected model performance across datasets and splits (Section 6.1). Classification metrics report \emph{classification error} $E_S$ in percent (lower is better). Test BCE is the unregularized mean binary cross-entropy on the held-out test split (omitted for the non-probabilistic Linear SVM). For the ReLU FFNN, values report $\text{mean} \pm \text{sample standard deviation}$ ($\text{ddof}=1$) across the three fixed seeds $\{0, 1, 2\}$. Handwritten model times include diagnostic evaluations every 10 updates.}
 \label{tab:results_summary}
-\scriptsize
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{llcccccc}
+\footnotesize
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{lcccc}
 \toprule
-\textbf{Dataset} & \textbf{Model} & \textbf{Selected Hyperparams} & \textbf{Train Err (\%)} & \textbf{Val Err (\%)} & \textbf{Test Err (\%)} & \textbf{Test BCE} & \textbf{Time (s)} \\
+\multicolumn{5}{c}{\textbf{Dataset: \texttt{linear}}} \\
 \midrule
-\multirow{3}{*}{\texttt{linear}} 
- & \texttt{LogReg}      & $\lambda = 10^{-2}$          & $0.00$            & $0.00$            & $0.00$            & $0.1030$            & $0.54$ \\
- & \texttt{Linear SVM}  & $C = 0.1$                    & $0.00$            & $0.00$            & $0.00$            & ---                 & $0.04$ \\
- & \texttt{ReLU FFNN}   & $h = 2,\, \lambda = 10^{-3}$ & $0.00 \pm 0.00$   & $0.00 \pm 0.00$   & $0.00 \pm 0.00$   & $0.0219 \pm 0.0083$ & $0.77 \pm 0.05$ \\
+\textbf{Metric} & \textbf{\texttt{LogReg}} & \textbf{\texttt{Linear SVM}} & \textbf{\texttt{ReLU FFNN}} & \\
 \midrule
-\multirow{4}{*}{\texttt{xor}} 
- & \texttt{LogReg}        & $\lambda = 10^{-2}$           & $48.30$           & $47.70$           & $48.10$           & $0.6929$            & $0.51$ \\
- & \texttt{Mapped LogReg} & $\lambda = 10^{-2}$           & $10.88$           & $10.65$           & $10.90$           & $0.3804$            & $0.60$ \\
- & \texttt{Linear SVM}    & $C = 0.1$                     & $48.55$           & $48.15$           & $48.10$           & ---                 & $0.98$ \\
- & \texttt{ReLU FFNN}     & $h = 16,\, \lambda = 10^{-3}$ & $10.88 \pm 0.02$  & $10.77 \pm 0.08$  & $10.83 \pm 0.06$  & $0.3574 \pm 0.0024$ & $2.04 \pm 0.01$ \\
+Selected Hyperparams & $\lambda = 10^{-2}$ & $C = 0.1$ & $h = 2,\, \lambda = 10^{-3}$ (seeds 0,1,2) & \\
+Train Error (\%)     & $0.00$              & $0.00$    & $0.00 \pm 0.00$                          & \\
+Val Error (\%)       & $0.00$              & $0.00$    & $0.00 \pm 0.00$                          & \\
+Test Error (\%)      & $0.00$              & $0.00$    & $0.00 \pm 0.00$                          & \\
+Test BCE             & $0.1030$            & ---       & $0.0219 \pm 0.0083$                      & \\
+Train Time (s)       & $0.54$              & $0.04$    & $0.77 \pm 0.05$                          & \\
 \midrule
-\multirow{4}{*}{\texttt{circles}} 
- & \texttt{LogReg}        & $\lambda = 10^{-2}$           & $49.13$           & $49.60$           & $49.90$           & $0.6931$            & $0.47$ \\
- & \texttt{Mapped LogReg} & $\lambda = 10^{-3}$           & $5.18$            & $5.10$            & $4.50$            & $0.2353$            & $0.52$ \\
- & \texttt{Linear SVM}    & $C = 0.1$                     & $49.13$           & $49.60$           & $49.90$           & ---                 & $0.70$ \\
- & \texttt{ReLU FFNN}     & $h = 16,\, \lambda = 10^{-3}$ & $5.13 \pm 0.01$   & $5.05 \pm 0.00$   & $4.50 \pm 0.00$   & $0.2433 \pm 0.0006$ & $1.72 \pm 0.00$ \\
+\multicolumn{5}{c}{\textbf{Dataset: \texttt{xor}}} \\
+\midrule
+\textbf{Metric} & \textbf{\texttt{LogReg}} & \textbf{\texttt{Mapped LogReg}} & \textbf{\texttt{Linear SVM}} & \textbf{\texttt{ReLU FFNN}} \\
+\midrule
+Selected Hyperparams & $\lambda = 10^{-2}$ & $\lambda = 10^{-2}$ & $C = 0.1$ & $h = 16,\, \lambda = 10^{-3}$ (seeds 0,1,2) \\
+Train Error (\%)     & $48.30$             & $10.88$             & $48.55$   & $10.88 \pm 0.02$                          \\
+Val Error (\%)       & $47.70$             & $10.65$             & $48.15$   & $10.77 \pm 0.08$                          \\
+Test Error (\%)      & $48.10$             & $10.90$             & $48.10$   & $10.83 \pm 0.06$                          \\
+Test BCE             & $0.6929$            & $0.3804$            & ---       & $0.3574 \pm 0.0024$                       \\
+Train Time (s)       & $0.51$              & $0.60$              & $0.98$    & $2.04 \pm 0.01$                           \\
+\midrule
+\multicolumn{5}{c}{\textbf{Dataset: \texttt{circles}}} \\
+\midrule
+\textbf{Metric} & \textbf{\texttt{LogReg}} & \textbf{\texttt{Mapped LogReg}} & \textbf{\texttt{Linear SVM}} & \textbf{\texttt{ReLU FFNN}} \\
+\midrule
+Selected Hyperparams & $\lambda = 10^{-2}$ & $\lambda = 10^{-3}$ & $C = 0.1$ & $h = 16,\, \lambda = 10^{-3}$ (seeds 0,1,2) \\
+Train Error (\%)     & $49.13$             & $5.18$              & $49.13$   & $5.13 \pm 0.01$                           \\
+Val Error (\%)       & $49.60$             & $5.10$              & $49.60$   & $5.05 \pm 0.00$                           \\
+Test Error (\%)      & $49.90$             & $4.50$              & $49.90$   & $4.50 \pm 0.00$                           \\
+Test BCE             & $0.6931$            & $0.2353$            & ---       & $0.2433 \pm 0.0006$                       \\
+Train Time (s)       & $0.47$              & $0.52$              & $0.70$    & $1.72 \pm 0.00$                           \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_decision_boundaries.pdf}
+\caption{Decision regions and boundaries in the standardized input plane $(x_1, x_2)$ overlaid with training observations (ReLU FFNN shown for seed $0$).}
+\label{fig:decision_boundaries}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{fig_training_curves_circles.pdf}
+\caption{Training dynamics on \texttt{circles} over 1,000 updates comparing the regularized training objective, unregularized validation BCE, and classification errors.}
+\label{fig:training_curves}
+\end{figure}
+
+\section{Analysis and Discussion}
+
+\subsection{Training Dynamics on \texttt{circles}}
+Figure~\ref{fig:training_curves} illustrates the optimization trajectory over $1{,}000$ full-gradient updates on the noisy \texttt{circles} dataset, highlighting the fundamental distinction between the smooth regularized training objective, unregularized validation cross-entropy, and discrete $0\text{--}1$ classification error:
+\begin{itemize}
+    \item \textbf{Logistic Regression ($\lambda = 10^{-2}$):} Because the concentric rings are radially symmetric around the origin, the optimal affine predictor is nearly constant ($\hat{p} \approx 0.5$). The regularized objective decreases slightly during the first $40$ updates before plateauing at $0.6930$, whereas validation BCE reaches a shallow minimum at step $40$ ($0.69308$) and then increases marginally to $0.69311$. Throughout all $1{,}000$ updates, training and validation classification errors remain completely flat at $49.13\%$ and $49.60\%$.
+    \item \textbf{ReLU FFNN ($h = 16, \lambda = 10^{-3}$):} Across all three seeds, the regularized training objective decreases smoothly and monotonically from $\approx 0.72$ to $0.2485 \pm 0.0002$, driving validation BCE down to $0.2449 \pm 0.0007$ and validation classification error down to $5.05\% \pm 0.00\%$.
+    \item \textbf{Non-monotonicity of classification error:} Decreasing the optimized objective does \emph{not} necessarily decrease classification error at every step. Because binary cross-entropy is a smooth convex surrogate of the discontinuous $0\text{--}1$ loss, gradient updates can reduce BCE by increasing predicted confidence on already-correctly-classified points while temporarily shifting the $\hat{p}=0.5$ contour across noisy boundary samples. For instance, on \texttt{circles} (seed $1$), the FFNN regularized objective drops strictly from $0.6625$ at update $20$ to $0.6421$ at update $30$, yet training error temporarily increases from $43.78\%$ to $45.98\%$ before resuming its downward trend.
+\end{itemize}
+
+\subsection{Key Theoretical and Empirical Questions}
+
+\paragraph{1. Why linear classifiers fail on \texttt{xor} and \texttt{circles} (Hypothesis class vs.\ optimization).}
+As shown in Table~\ref{tab:results_summary} and Figure~\ref{fig:decision_boundaries}, both \texttt{LogReg} and \texttt{Linear SVM} achieve $0.00\%$ error across all splits on \texttt{linear}, but stagnate at near-chance error ($\approx 48.1\%$ on \texttt{xor} and $\approx 49.9\%$ on \texttt{circles}, with $\text{Test BCE} \approx \log 2 = 0.6931$) regardless of regularization strength ($\lambda \in \{0, 10^{-4}, 10^{-3}, 10^{-2}\}$ or $C \in \{0.1, 1, 10\}$). This failure is \emph{not} caused by insufficient training steps, poor regularization, or limited sample size ($n_{\text{train}} = 4{,}000$): any classifier of the form $f(x) = \mathbf{1}\{w^\top x + b \ge 0\}$ partitions $\R^2$ by a single hyperplane. In \texttt{xor}, opposite quadrants share the same label so no half-space can separate the two classes; in \texttt{circles}, the inner disk is bounded while the outer annulus surrounds it, making the positive class non-convex and linearly inseparable. Thus, the failure is purely a representational limitation of affine decision rules.
+
+\paragraph{2. Effect of hidden-layer width $h$ and initialization seed variability.}
+On \texttt{linear}, a minimal network with $h = 2$ hidden units already achieves $0.00\%$ error across all splits and seeds, as two ReLU half-planes suffice to form a separating boundary. Conversely, on \texttt{xor} and \texttt{circles}, narrower networks ($h=2$ or $h=4$) lack enough piecewise-linear segments to enclose four alternating quadrants or approximate a closed circle, whereas $h = 16$ provides sufficient piecewise-linear regions to carve out both geometries cleanly (Figure~\ref{fig:decision_boundaries}, third column). Moreover, overparameterization at $h = 16$ substantially reduces sensitivity to random initialization: across seeds $\{0, 1, 2\}$, test error variability is zero on \texttt{linear} ($0.00\% \pm 0.00\%$) and \texttt{circles} ($4.50\% \pm 0.00\%$), and negligible on \texttt{xor} ($10.83\% \pm 0.06\%$), with standard deviations in Test BCE below $0.0083$ on all three tasks.
+
+\paragraph{3. Impact of explicit feature maps $\phi_{\text{xor}}$ and $\phi_{\text{circles}}$.}
+Equipping Logistic Regression with $\phi_{\text{xor}}(x_1, x_2) = (x_1, x_2, x_1 x_2)$ reduces test error on \texttt{xor} from $48.10\%$ to $10.90\%$, while $\phi_{\text{circles}}(x_1, x_2) = (x_1, x_2, x_1^2 + x_2^2)$ reduces test error on \texttt{circles} from $49.90\%$ to $4.50\%$---matching the $h=16$ ReLU FFNN in accuracy while training roughly $3\times$ faster ($0.52\text{--}0.60\,\text{s}$ vs.\ $1.72\text{--}2.04\,\text{s}$). Geometrically, an affine hyperplane $w_1 x_1 + w_2 x_2 + w_3 \psi(x_1, x_2) + b = 0$ in the lifted 3D feature space projects back onto $\R^2$ as a hyperbolic saddle ($x_1 x_2 \approx \text{const}$) for \texttt{xor} and a smooth circle ($x_1^2 + x_2^2 \approx r^2$) for \texttt{circles} (Figure~\ref{fig:decision_boundaries}, fourth column). These maps encode strong domain priors---multiplicative quadrant parity for \texttt{xor} and rotational/radial symmetry for \texttt{circles}---whereas the ReLU FFNN discovers a polygonal piecewise-linear approximation without prior geometric knowledge.
+
+\paragraph{4. Label noise, finite validation/test sets, and why zero training error is insufficient.}
+Unlike \texttt{linear} ($0.00\%$ error), both \texttt{xor} and \texttt{circles} contain inherent label noise that bounds the Bayes-optimal error strictly above zero ($\approx 10.8\%$ on \texttt{xor} and $\approx 4.5\%\text{--}5.1\%$ on \texttt{circles}). Consequently, chasing $0\%$ training error on noisy data forces a high-capacity model to memorize corrupted training points, degrading out-of-sample generalization. Furthermore, small fluctuations between validation and test error (e.g., $5.10\%$ validation vs.\ $4.50\%$ test on \texttt{circles}, corresponding to a difference of $12$ samples out of $2{,}000$) reflect finite-sample variance rather than overfitting, confirming why model selection must rely on a held-out validation split and final reporting on an untouched test set.
+
+\paragraph{5. Convex optimization guarantees vs.\ non-convex neural network training.}
+For $L_2$-regularized Logistic Regression with $\lambda > 0$, the negative log-likelihood is smooth and convex and the quadratic penalty $\lambda \|w\|_2^2$ makes the objective $\mu$-strongly convex in $w$ (and strictly convex jointly in $(w, b)$ whenever the design matrix has full column rank). Consequently, a unique global minimizer exists and full-batch gradient descent with an appropriate step size is guaranteed to converge to the global optimum regardless of initialization. (By contrast, if $\lambda = 0$ on linearly separable data such as \texttt{linear}, the infimum $0$ is approached only as $\|w\|_2 \to \infty$, so iterates diverge in norm along the max-margin direction while predicted probabilities saturate.) Conversely, the ReLU FFNN objective is non-convex and non-smooth due to hidden-unit permutation symmetries, neuron-scaling invariances, and piecewise-linear ReLU kinks; gradient descent converges only to stationary points that depend on initialization seed and learning rate, explaining why multi-seed evaluation is essential for neural networks.
 
 \end{document}
